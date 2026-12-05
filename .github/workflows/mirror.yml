@@ -1,0 +1,96 @@
+name: Mirror calibre releases
+
+on:
+  schedule:
+    - cron: '40 5 * * *'
+  workflow_dispatch:
+    inputs:
+      min_version:
+        description: Oldest version to mirror
+        default: '9.15.0'
+        required: false
+      limit:
+        description: Max versions per run (0 = all)
+        default: '0'
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-calibre
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    name: Find unmirrored
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      versions: ${{ steps.discover.outputs.versions }}
+      count: ${{ steps.discover.outputs.count }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - id: discover
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MIN_VERSION: ${{ inputs.min_version || '9.15.0' }}
+          LIMIT: ${{ inputs.limit || '0' }}
+        run: |
+          python3 scripts/calibre_mirror.py discover \
+            --min-version "$MIN_VERSION" \
+            --limit "$LIMIT"
+
+      - name: Summary
+        env:
+          COUNT: ${{ steps.discover.outputs.count }}
+          VERSIONS: ${{ steps.discover.outputs.versions }}
+        run: |
+          {
+            echo "### calibre mirror"
+            echo
+            echo "Versions to mirror: **${COUNT}**"
+            echo
+            echo '```json'
+            echo "${VERSIONS}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  mirror:
+    name: Mirror ${{ matrix.version }}
+    needs: discover
+    if: needs.discover.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        version: ${{ fromJSON(needs.discover.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Verify and publish binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ matrix.version }}
+        run: python3 scripts/calibre_mirror.py mirror "$VERSION"
